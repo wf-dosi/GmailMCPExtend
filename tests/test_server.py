@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,34 @@ import httpx
 from starlette.testclient import TestClient
 
 import server
+
+
+class StartupCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_cleans_on_every_start_and_keeps_data_directory(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "DATA_DIR", Path(directory)), patch.dict(os.environ):
+            os.environ.pop("CLEAN_ON_STARTUP", None)
+            root = Path(directory)
+            for _ in range(2):
+                nested = root / "account" / "mail" / "attachments"
+                nested.mkdir(parents=True)
+                (nested / "attachment").write_bytes(b"cached attachment")
+                (root / "tmpunfinished").write_bytes(b"partial download")
+                async with server.lifespan(server.mcp):
+                    self.assertTrue(root.is_dir())
+                    self.assertEqual(list(root.iterdir()), [])
+
+    async def test_false_preserves_downloads(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "DATA_DIR", Path(directory)), patch.dict(os.environ, {"CLEAN_ON_STARTUP": "false"}):
+            cached = Path(directory) / "mail"
+            cached.write_bytes(b"saved email")
+            async with server.lifespan(server.mcp):
+                self.assertEqual(cached.read_bytes(), b"saved email")
+
+    async def test_true_creates_missing_data_directory(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "DATA_DIR", Path(directory) / "data"), patch.dict(os.environ, {"CLEAN_ON_STARTUP": "true"}):
+            async with server.lifespan(server.mcp):
+                self.assertTrue(server.DATA_DIR.is_dir())
+                self.assertEqual(list(server.DATA_DIR.iterdir()), [])
 
 
 class ServerTests(unittest.TestCase):

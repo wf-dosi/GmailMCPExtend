@@ -2,6 +2,7 @@ import base64
 import hashlib
 import os
 import re
+import shutil
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,9 +21,27 @@ PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users"
 
 
+def clean_downloads() -> None:
+    root = DATA_DIR.resolve()
+    if root == Path(root.anchor):
+        raise ValueError("DATA_DIR 不能是文件系统根目录。")
+    root.mkdir(parents=True, exist_ok=True)
+    for path in root.iterdir():
+        if path.is_symlink():
+            path.unlink()
+        elif path.is_dir():
+            if path.resolve().parent != root:
+                raise ValueError("下载目录超出 DATA_DIR。")
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+
 @asynccontextmanager
 async def lifespan(server):
     global gmail
+    if os.getenv("CLEAN_ON_STARTUP", "true").strip().lower() == "true":
+        await anyio.to_thread.run_sync(clean_downloads)
     async with httpx.AsyncClient(timeout=120) as gmail:
         yield
 

@@ -6,4 +6,5 @@ services:
     volumes:
       - ./data:/data
     environment:
+      CLEAN_ON_STARTUP: ${CLEAN_ON_STARTUP:-true}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}

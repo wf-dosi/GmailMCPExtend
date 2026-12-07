@@ -4,6 +4,8 @@ Google 官方 Gmail MCP 的两个补充工具。使用请求传入的 Google OAu
 
 ## 部署
 
+可先将 `env.example` 复制为 `.env` 调整配置，然后启动：
+
 ```sh
 docker compose up -d --build
 ```
@@ -15,6 +17,8 @@ Authorization: Bearer <Google 官方 Gmail MCP 使用的 token>
 ```
 
 仅挂载 `./data:/data`。默认按照请求的主机地址生成下载链接；使用反向代理或不同下载域名时，在 `.env` 设置 `PUBLIC_BASE_URL=https://你的服务域名`。
+
+`CLEAN_ON_STARTUP=true`（默认）：每次服务启动或重启时清空 `/data` 内的邮件、附件和临时文件，保留挂载目录本身。设为 `false` 则保留下载缓存。修改 `.env` 后执行 `docker compose up -d` 使配置生效。
 
 ## 工具
 
@@ -33,7 +37,7 @@ Authorization: Bearer <Google 官方 Gmail MCP 使用的 token>
 - 邮件保存到 `/data/<邮箱哈希>/<邮件ID>/message/<邮件ID>`，下载文件名为 `<邮件ID>.eml`。
 - 附件保存到 `/data/<邮箱哈希>/<邮件ID>/attachments/<附件ID哈希>`。附件 ID 可能超过文件名长度限制，使用 SHA-256 作为固定文件名；请求 Google 时仍使用原 ID。
 - 文件先写入同目录下的 `tmp` 前缀临时文件，完成后以 `os.replace` 原子改名；失败删除临时文件，GET 不提供临时文件。
-- 文件保留在挂载目录中，重启后继续复用。Gmail 返回的 Base64URL 数据在服务器解码，工具仅返回链接。当前实现会在内存中解析 Gmail JSON，再分块解码写盘。
+- 同一次服务运行期间复用本地文件；跨重启保留需设置 `CLEAN_ON_STARTUP=false`。Gmail 返回的 Base64URL 数据在服务器解码，工具仅返回链接。当前实现会在内存中解析 Gmail JSON，再分块解码写盘。
 
 ## 验证
 
