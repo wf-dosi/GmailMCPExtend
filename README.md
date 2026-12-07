@@ -1,0 +1,42 @@
+# Gmail MCP Extend
+
+Google 官方 Gmail MCP 的两个补充工具。使用请求传入的 Google OAuth Bearer token 调用 Gmail API，不保存或刷新 token。
+
+## 部署
+
+```sh
+docker compose up -d --build
+```
+
+MCP 地址：`http://localhost:3000/mcp`，Streamable HTTP。请求头：
+
+```http
+Authorization: Bearer <Google 官方 Gmail MCP 使用的 token>
+```
+
+仅挂载 `./data:/data`。默认按照请求的主机地址生成下载链接；使用反向代理或不同下载域名时，在 `.env` 设置 `PUBLIC_BASE_URL=https://你的服务域名`。
+
+## 工具
+
+| 工具 | 参数 | 保存内容 |
+| --- | --- | --- |
+| `save_email` | `id`、`userId="me"` | 原始邮件 EML，包含邮件正文、头部和 MIME 附件 |
+| `save_attachment` | `messageId`、`id`、`userId="me"` | 指定附件的原始二进制文件，`id` 是 Gmail `attachmentId` |
+
+参数对应 Google 官方 [messages.get](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get) 和 [messages.attachments.get](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get)。
+
+两者都返回 `{"download_url": "http://服务地址:3000/files/..."}`。AI 使用相同的 `Authorization: Bearer` 请求头 GET 此地址，将文件保存到工作区；附件按 Gmail 官方 MCP 中的原始文件名保存。**这些链接只供 AI 下载，不向用户展示或转交。向用户展示来源时必须使用 Gmail 官方 MCP 返回的官方邮件地址。**
+
+## 本地保存
+
+- 每次调用使用 Gmail `profile` 确认邮箱，按邮箱隔离文件；缓存命中后不再下载邮件或附件。GET 下载也校验所属邮箱。
+- 邮件保存到 `/data/<邮箱哈希>/<邮件ID>/message/<邮件ID>`，下载文件名为 `<邮件ID>.eml`。
+- 附件保存到 `/data/<邮箱哈希>/<邮件ID>/attachments/<附件ID哈希>`。附件 ID 可能超过文件名长度限制，使用 SHA-256 作为固定文件名；请求 Google 时仍使用原 ID。
+- 文件先写入同目录下的 `tmp` 前缀临时文件，完成后以 `os.replace` 原子改名；失败删除临时文件，GET 不提供临时文件。
+- 文件保留在挂载目录中，重启后继续复用。Gmail 返回的 Base64URL 数据在服务器解码，工具仅返回链接。当前实现会在内存中解析 Gmail JSON，再分块解码写盘。
+
+## 验证
+
+```sh
+python -m unittest discover -s tests -v
+```

@@ -1,0 +1,9 @@
+services:
+  gmail-mcp-extend:
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}

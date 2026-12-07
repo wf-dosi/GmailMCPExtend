@@ -1,0 +1,162 @@
+import base64
+import hashlib
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from starlette.testclient import TestClient
+
+import server
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.directory = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.object(server, "DATA_DIR", self.directory))
+        self.stack.enter_context(patch.object(server, "PUBLIC_BASE_URL", "https://downloads.example"))
+        self.requests = []
+        self.status = 200
+        self.email = b"From: a@example.com\r\nSubject: Test\r\n\r\nHello\r\n"
+        self.attachment = bytes(range(256)) * 8193
+        real_client = httpx.AsyncClient
+        self.stack.enter_context(patch.object(
+            server.httpx, "AsyncClient",
+            side_effect=lambda **kwargs: real_client(transport=httpx.MockTransport(self.google), **kwargs),
+        ))
+        self.client = self.stack.enter_context(TestClient(server.mcp.http_app(stateless_http=True, json_response=True)))
+
+    def google(self, request):
+        self.requests.append(request)
+        token = request.headers.get("authorization")
+        if token not in ("Bearer token-a", "Bearer token-b", "Bearer refreshed-a"):
+            return httpx.Response(401)
+        if request.url.path.endswith("/profile"):
+            email = "b@example.com" if token == "Bearer token-b" else "a@example.com"
+            return httpx.Response(200, json={"emailAddress": email})
+        if self.status != 200:
+            return httpx.Response(self.status)
+        is_attachment = "/attachments/" in request.url.path
+        data = self.attachment if is_attachment else self.email
+        if not is_attachment:
+            self.assertEqual(request.url.params["format"], "raw")
+        return httpx.Response(200, json={
+            "data" if is_attachment else "raw": base64.urlsafe_b64encode(data).decode().rstrip("="),
+        })
+
+    def rpc(self, method, params=None, token="token-a"):
+        headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-03-26"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        response = self.client.post("/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params or {},
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["result"]
+
+    def call(self, name, arguments, token="token-a"):
+        return self.rpc("tools/call", {"name": name, "arguments": arguments}, token)
+
+    def get_file(self, result, token="token-a"):
+        url = result["structuredContent"]["download_url"]
+        return self.client.get(url, headers={"Authorization": f"Bearer {token}"})
+
+    def test_exactly_two_tools_with_official_parameters_and_instructions(self):
+        tools = {tool["name"]: tool for tool in self.rpc("tools/list")["tools"]}
+        self.assertEqual(set(tools), {"save_email", "save_attachment"})
+        self.assertEqual(set(tools["save_email"]["inputSchema"]["properties"]), {"id", "userId"})
+        self.assertEqual(set(tools["save_attachment"]["inputSchema"]["properties"]), {"messageId", "id", "userId"})
+        for tool in tools.values():
+            self.assertIn("工作区", tool["description"])
+            self.assertIn("不得向用户", tool["description"])
+            self.assertIn("Gmail 官方", tool["description"])
+
+    def test_email_cache_survives_refreshed_token_and_downloads_as_eml(self):
+        first = self.call("save_email", {"id": "18abc"})
+        download = self.get_file(first)
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.content, self.email)
+        self.assertIn("18abc.eml", download.headers["content-disposition"])
+        second = self.call("save_email", {"id": "18abc", "userId": "a@example.com"}, token="refreshed-a")
+        self.assertEqual(first["structuredContent"], second["structuredContent"])
+        content_requests = [r for r in self.requests if not r.url.path.endswith("/profile")]
+        self.assertEqual(len(content_requests), 1)
+        self.assertEqual(content_requests[0].headers["authorization"], "Bearer token-a")
+        files = [path for path in self.directory.rglob("*") if path.is_file()]
+        self.assertEqual([path.name for path in files], ["18abc"])
+
+    def test_long_attachment_id_binary_cache_and_message_isolation(self):
+        attachment_id = "ANG-" + "a" * 600
+        result = self.call("save_attachment", {"messageId": "18abc", "id": attachment_id})
+        self.assertEqual(self.get_file(result).content, self.attachment)
+        repeated = self.call("save_attachment", {"messageId": "18abc", "id": attachment_id})
+        self.assertEqual(result["structuredContent"], repeated["structuredContent"])
+        other = self.call("save_attachment", {"messageId": "18def", "id": attachment_id})
+        self.assertNotEqual(result["structuredContent"], other["structuredContent"])
+        attachment_requests = [r for r in self.requests if "/attachments/" in r.url.path]
+        self.assertEqual(len(attachment_requests), 2)
+        self.assertTrue(attachment_requests[0].url.path.endswith(attachment_id))
+        files = [path for path in self.directory.rglob("*") if path.is_file()]
+        self.assertEqual(len(files), 2)
+        self.assertTrue(all(path.name == hashlib.sha256(attachment_id.encode()).hexdigest() for path in files))
+
+    def test_other_mailboxes_and_unauthenticated_requests_cannot_read_cache(self):
+        result = self.call("save_email", {"id": "18abc"})
+        self.assertEqual(self.get_file(result, token="token-b").status_code, 404)
+        self.assertEqual(self.get_file(result, token="invalid").status_code, 401)
+        self.assertTrue(self.call("save_email", {"id": "18abc"}, token=None)["isError"])
+        self.assertTrue(self.call("save_email", {"id": "18abc"}, token="invalid")["isError"])
+        other = self.call("save_email", {"id": "18abc"}, token="token-b")
+        self.assertNotEqual(result["structuredContent"], other["structuredContent"])
+
+    def test_upstream_failure_and_bad_ids_leave_no_saved_files(self):
+        self.status = 404
+        result = self.call("save_attachment", {"messageId": "18abc", "id": "missing"})
+        self.assertTrue(result["isError"])
+        self.assertTrue(self.call("save_email", {"id": "../outside"})["isError"])
+        self.assertFalse(any(path.is_file() for path in self.directory.rglob("*")))
+
+    def test_atomic_commit_cleanup_and_temporary_files_not_served(self):
+        destination = self.directory / "atomic" / "18abc"
+        encoded = base64.urlsafe_b64encode(self.email).decode()
+        real_replace = server.os.replace
+
+        def check_replace(source, target):
+            self.assertTrue(Path(source).name.startswith("tmp"))
+            self.assertEqual(Path(source).parent, destination.parent)
+            self.assertEqual(Path(source).read_bytes(), self.email)
+            self.assertFalse(destination.exists())
+            real_replace(source, target)
+
+        with patch.object(server.os, "replace", side_effect=check_replace):
+            server.write_atomic(destination, encoded)
+        with self.assertRaises(ValueError):
+            server.write_atomic(destination, "!invalid!")
+        self.assertEqual(destination.read_bytes(), self.email)
+        with patch.object(server.os, "replace", side_effect=OSError("disk failure")):
+            with self.assertRaises(OSError):
+                server.write_atomic(destination, encoded)
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+        result = self.call("save_email", {"id": "18abc"})
+        url = result["structuredContent"]["download_url"].rsplit("/", 1)[0] + "/tmpunfinished"
+        response = self.client.get(url, headers={"Authorization": "Bearer token-a"})
+        self.assertEqual(response.status_code, 404)
+
+    def test_concurrent_atomic_writes_always_leave_one_complete_file(self):
+        destination = self.directory / "concurrent" / "18abc"
+        contents = [b"A" * 1100000, b"B" * 1200000]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(server.write_atomic, destination, base64.urlsafe_b64encode(data).decode()) for data in contents]
+            for future in futures:
+                future.result()
+        self.assertIn(destination.read_bytes(), contents)
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+
+
+if __name__ == "__main__":
+    unittest.main()
