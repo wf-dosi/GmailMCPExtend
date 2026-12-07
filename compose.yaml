@@ -8,3 +8,9 @@ services:
     environment:
       CLEAN_ON_STARTUP: ${CLEAN_ON_STARTUP:-true}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+    networks:
+      - docker_proxy_net
+
+networks:
+  docker_proxy_net:
+    external: true
