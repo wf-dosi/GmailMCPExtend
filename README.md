@@ -29,11 +29,11 @@ Authorization: Bearer <Google 官方 Gmail MCP 使用的 token>
 
 参数对应 Google 官方 [messages.get](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get) 和 [messages.attachments.get](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get)。
 
-两者都返回 `{"download_url": "http://服务地址:3000/files/..."}`。AI 使用相同的 `Authorization: Bearer` 请求头 GET 此地址，将文件保存到工作区；附件按 Gmail 官方 MCP 中的原始文件名保存。**这些链接只供 AI 下载，不向用户展示或转交。向用户展示来源时必须使用 Gmail 官方 MCP 返回的官方邮件地址。**
+两者都返回 `{"download_url": "http://服务地址:3000/files/..."}`。AI 直接 GET 此地址，将文件保存到工作区；下载无需鉴权或 token，只读取本地文件，不请求 Google。附件按 Gmail 官方 MCP 中的原始文件名保存。**工具不得向用户展示或转交这些链接；向用户展示来源时必须使用 Gmail 官方 MCP 返回的官方邮件地址。**
 
 ## 本地保存
 
-- 每次调用使用 Gmail `profile` 确认邮箱，按邮箱隔离文件；缓存命中后不再下载邮件或附件。GET 下载也校验所属邮箱。
+- 调用保存工具时使用 Gmail `profile` 确认邮箱，按邮箱隔离文件；缓存命中后不再下载邮件或附件。GET 下载直接返回本地文件，不鉴权、不访问 Google；文件不存在时返回 404。
 - 邮件保存到 `/data/<邮箱哈希>/<邮件ID>/message/<邮件ID>`，下载文件名为 `<邮件ID>.eml`。
 - 附件保存到 `/data/<邮箱哈希>/<邮件ID>/attachments/<附件ID哈希>`。附件 ID 可能超过文件名长度限制，使用 SHA-256 作为固定文件名；请求 Google 时仍使用原 ID。
 - 文件先写入同目录下的 `tmp` 前缀临时文件，完成后以 `os.replace` 原子改名；失败删除临时文件，GET 不提供临时文件。

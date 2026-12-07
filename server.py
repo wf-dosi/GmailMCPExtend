@@ -123,7 +123,7 @@ async def save_email(id: str, userId: str = "me") -> dict:
     """保存 Gmail 邮件为原始 EML 文件，已有本地文件时直接返回 GET 下载链接。
 
     id 为 Gmail 邮件 ID；userId 为邮箱地址或 me，与 Gmail messages.get 参数一致。
-    返回链接仅供 AI 携带当前 MCP 的 Authorization: Bearer token 下载并保存到工作区。
+    返回链接仅供 AI 直接 GET 下载并保存到工作区，无需鉴权，不再请求 Google。
     不得向用户展示、开放或转交本服务的下载链接；向用户展示邮件时，必须使用
     Gmail 官方 MCP 返回的 Gmail 官方邮件地址。
     """
@@ -135,8 +135,8 @@ async def save_attachment(messageId: str, id: str, userId: str = "me") -> dict:
     """保存 Gmail 指定邮件的指定附件，已有本地文件时直接返回 GET 下载链接。
 
     messageId 为邮件 ID，id 为 attachmentId，userId 为邮箱地址或 me，
-    与 Gmail messages.attachments.get 参数一致。返回链接仅供 AI 携带当前 MCP 的
-    Authorization: Bearer token 下载并按原附件文件名保存到工作区。
+    与 Gmail messages.attachments.get 参数一致。返回链接仅供 AI 直接 GET 下载，
+    无需鉴权，不再请求 Google；按原附件文件名保存到工作区。
     不得向用户展示、开放或转交本服务的下载链接；向用户展示来源时，必须使用
     Gmail 官方 MCP 返回的 Gmail 官方邮件地址。
     """
@@ -146,11 +146,8 @@ async def save_attachment(messageId: str, id: str, userId: str = "me") -> dict:
 @mcp.custom_route("/files/{account}/{mail_id}/{kind}/{file_id}", methods=["GET"])
 async def download(request: Request):
     values = request.path_params
-    try:
-        account = await account_key(request)
-    except ToolError:
-        return PlainTextResponse("Gmail authentication failed", status_code=401)
-    if values["account"] != account:
+    account = values["account"]
+    if not re.fullmatch(r"[0-9a-f]{64}", account):
         return PlainTextResponse("Not found", status_code=404)
     mail_id, kind, file_id = values["mail_id"], values["kind"], values["file_id"]
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", mail_id):

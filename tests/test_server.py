@@ -91,9 +91,10 @@ class ServerTests(unittest.TestCase):
     def call(self, name, arguments, token="token-a"):
         return self.rpc("tools/call", {"name": name, "arguments": arguments}, token)
 
-    def get_file(self, result, token="token-a"):
+    def get_file(self, result, token=None):
         url = result["structuredContent"]["download_url"]
-        return self.client.get(url, headers={"Authorization": f"Bearer {token}"})
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return self.client.get(url, headers=headers)
 
     def test_exactly_two_tools_with_official_parameters_and_instructions(self):
         tools = {tool["name"]: tool for tool in self.rpc("tools/list")["tools"]}
@@ -134,10 +135,21 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(files), 2)
         self.assertTrue(all(path.name == hashlib.sha256(attachment_id.encode()).hexdigest() for path in files))
 
-    def test_other_mailboxes_and_unauthenticated_requests_cannot_read_cache(self):
+    def test_download_needs_no_auth_and_never_calls_google(self):
+        email = self.call("save_email", {"id": "18abc"})
+        attachment = self.call("save_attachment", {"messageId": "18abc", "id": "attachment-id"})
+        with patch.object(server, "gmail_get", side_effect=AssertionError("GET must not call Google")) as google:
+            for result, content in [(email, self.email), (attachment, self.attachment)]:
+                for token in (None, "invalid", "token-b"):
+                    response = self.get_file(result, token=token)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.content, content)
+            url = email["structuredContent"]["download_url"].replace("/18abc/message/18abc", "/missing/message/missing")
+            self.assertEqual(self.client.get(url).status_code, 404)
+            google.assert_not_called()
+
+    def test_save_tools_use_token_and_separate_mailbox_caches(self):
         result = self.call("save_email", {"id": "18abc"})
-        self.assertEqual(self.get_file(result, token="token-b").status_code, 404)
-        self.assertEqual(self.get_file(result, token="invalid").status_code, 401)
         self.assertTrue(self.call("save_email", {"id": "18abc"}, token=None)["isError"])
         self.assertTrue(self.call("save_email", {"id": "18abc"}, token="invalid")["isError"])
         other = self.call("save_email", {"id": "18abc"}, token="token-b")
@@ -173,7 +185,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(list(destination.parent.iterdir()), [destination])
         result = self.call("save_email", {"id": "18abc"})
         url = result["structuredContent"]["download_url"].rsplit("/", 1)[0] + "/tmpunfinished"
-        response = self.client.get(url, headers={"Authorization": "Bearer token-a"})
+        response = self.client.get(url)
         self.assertEqual(response.status_code, 404)
 
     def test_concurrent_atomic_writes_always_leave_one_complete_file(self):
